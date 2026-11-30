@@ -978,6 +978,241 @@ b.au-leak-num {
   color: var(--text-3);
 }
 
+/* ---------- tokens by month / week ---------- */
+
+.au-tok-legend {
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.au-tok-slot {
+  position: absolute;
+  top: 0;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.au-tok-slot:hover {
+  background: var(--surface-2);
+  opacity: 0.5;
+}
+.au-tok-bar {
+  transition: opacity 160ms;
+}
+.au-tok-outline {
+  fill: none;
+  stroke: var(--text-3);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+.au-tok-pick {
+  fill: var(--ink);
+}
+.au-tok-basis {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+.au-tok-basis-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 16px;
+}
+.au-tok-basis-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.au-tok-basis-head p {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.au-tok-cells {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.au-tok-cell {
+  min-width: 0;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+.au-tok-cell h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.au-tok-cell p {
+  margin: 0;
+}
+.au-tok-big {
+  font-size: 28px !important;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+.au-tok-mid {
+  font-size: 22px !important;
+}
+.au-tok-line {
+  margin-top: 6px !important;
+  font-size: 14px;
+  color: var(--ink);
+}
+.au-tok-gap {
+  margin-left: 8px;
+  color: var(--text-2);
+}
+.au-tok-sub {
+  margin-top: 10px !important;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.au-tok-note {
+  margin-top: 6px !important;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.au-tok-ratio {
+  display: flex;
+  height: 6px;
+  margin-top: 10px;
+  overflow: hidden;
+  border-radius: 3px;
+}
+.au-tok-ratio-in {
+  background: var(--ink);
+}
+.au-tok-ratio-out {
+  flex: 1;
+  background: color-mix(in srgb, var(--ink) 30%, var(--surface-2));
+}
+.au-tok-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.au-tok-list li {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.au-tok-list b {
+  font-weight: 700;
+  text-align: right;
+}
+.au-tok-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+.au-tok-pct {
+  min-width: 36px;
+  text-align: right;
+  color: var(--text-3);
+}
+.au-tok .au-table {
+  margin-top: 16px;
+}
+
+.au-tok-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.au-tok-export {
+  display: inline-flex;
+  gap: 4px;
+}
+.au-tok-export button {
+  border: 1px solid var(--border);
+  background: transparent;
+  cursor: pointer;
+  padding: 6px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  color: var(--text-2);
+  transition: background 160ms, color 160ms;
+}
+.au-tok-export button:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.au-tok-export button:disabled {
+  cursor: progress;
+  color: var(--text-3);
+}
+@media print {
+  html.au-print-tokens,
+  html.au-print-tokens body {
+    background: #fff !important;
+  }
+  /* doubled class: beats the [data-theme="dark"] rule, so the PDF is light in dark theme */
+  html.au-print-tokens.au-print-tokens .au-root {
+    color-scheme: light;
+    background: none;
+    --bg: #f6f5f2;
+    --surface: #ffffff;
+    --surface-2: #f1f0ec;
+    --border: rgba(24, 22, 12, 0.08);
+    --ink: #121211;
+    --text-2: #5c5b56;
+    --text-3: #8d8c85;
+    --grid: #efeee9;
+    --prev: #b9b7af;
+    --series-claude: #eb6834;
+    --series-codex: #2a78d6;
+    --series-3: #1baf7a;
+    --series-4: #eda100;
+    --up: #0f7b45;
+    --down: #c43a39;
+    --shadow: 0 1px 2px rgba(24, 22, 12, 0.04), 0 4px 16px rgba(24, 22, 12, 0.04);
+    --shadow-pop: 0 2px 6px rgba(24, 22, 12, 0.08), 0 12px 32px rgba(24, 22, 12, 0.1);
+  }
+  /* fold the other cards to zero height: no blank pages, and their charts keep a width (display: none would give 0) */
+  html.au-print-tokens .au-inner {
+    gap: 0;
+  }
+  html.au-print-tokens .au-inner > :not(.au-print-target) {
+    visibility: hidden;
+    height: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+  }
+  html.au-print-tokens .au-root {
+    padding: 0;
+    background: none;
+  }
+  html.au-print-tokens .au-print-target {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    box-shadow: none;
+  }
+  html.au-print-tokens .au-tok-export,
+  html.au-print-tokens .au-tok-slot {
+    display: none;
+  }
+  html.au-print-tokens {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+
 /* ---------- small screens ---------- */
 
 @media (max-width: 760px) {
@@ -1004,6 +1239,9 @@ b.au-leak-num {
   }
 }
 @media (max-width: 520px) {
+  .au-tok-cells {
+    grid-template-columns: 1fr;
+  }
   .au-lev-figure {
     text-align: left;
   }

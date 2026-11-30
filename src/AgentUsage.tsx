@@ -2,6 +2,7 @@ import { toPng } from "html-to-image";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarHeatmap, PeriodBars, TodayChart, TrendChart } from "./charts";
 import {
+  DEFAULT_PERIODS,
   LEAK_RULES,
   METRICS,
   METRIC_KEYS,
@@ -736,7 +737,7 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
   if (all.length === 0 || all.every((p) => p.total === 0)) return null;
 
   const lastIdx = all.length - 1;
-  const [fromIdx, toIdx] = resolveRange(all, range, kind === "month" ? 24 : 26);
+  const [fromIdx, toIdx] = resolveRange(all, range, DEFAULT_PERIODS[kind]);
   const periods = all.slice(fromIdx, toIdx + 1);
   // Choosing the last period as the end keeps the range open at the end, so new periods join it.
   const endKey = (key: string) => (key === all[lastIdx].key ? null : key);
@@ -830,6 +831,17 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
   const sel = periods[selIndex];
   const firstDay = data.days.reduce((m, d) => (d.date < m ? d.date : m), data.days[0].date);
   const label = periodLabel(sel, kind, sel === periods[0]);
+  // a day's basis shows its busiest hours instead of busiest days
+  // a day that is not in data.days had no usage (the collector writes only active days, with hourly)
+  const dayRec = kind === "day" ? data.days.find((d) => d.date === sel.start) : undefined;
+  const hours = kind !== "day" ? null : !dayRec ? new Array<number>(24).fill(0) : dayRec.hourly ? hourlySeries(data, agents, "tokens", sel.start).total : null;
+  const busyHours = (hours ?? [])
+    .map((v, hour) => ({ hour, v }))
+    .filter((h) => h.v > 0)
+    .sort((a, b) => b.v - a.v)
+    .slice(0, 3);
+  const usedHours = (hours ?? []).filter((v) => v > 0).length;
+  const elapsedHours = sel.inProgress ? Math.min(24, Math.floor(until) + 1) : 24;
   const multi = agents.length > 1;
   const name = (a: string) => data.agents[a] ?? a;
   const rows = agents.map((a) => ({ a, ...sel.byAgent[a] }));
@@ -856,7 +868,7 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
       <div className="au-card-head">
         <div>
           <h2>토큰 사용량</h2>
-          <p className="au-card-sub">입력 + 출력 · 캐시 읽기 제외 · {kind === "month" ? "달력 월" : "월요일 시작 주"}</p>
+          <p className="au-card-sub">입력 + 출력 · 캐시 읽기 제외 · {kind === "day" ? "하루 단위" : kind === "week" ? "월요일 시작 주" : "달력 월"}</p>
         </div>
         <div className="au-tok-tools">
           <div className="au-tok-export" role="group" aria-label="내보내기">
@@ -887,12 +899,14 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
             label="단위"
             value={kind}
             options={[
-              { value: "month", label: "월별" },
+              { value: "day", label: "일별" },
               { value: "week", label: "주별" },
+              { value: "month", label: "월별" },
             ]}
             onChange={(v) => {
               setKind(v as PeriodKind);
               setRange(null);
+              setSelectedKey("");
             }}
           />
           {csvOpen && (
@@ -960,7 +974,7 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
         <div className="au-tok-basis-head">
           <h3>산출 근거 · {label}</h3>
           <p>
-            {fmtDate(sel.from, { long: true })} – {fmtDate(sel.to, { long: true })}
+            {sel.from === sel.to ? fmtDate(sel.from, { long: true }) : `${fmtDate(sel.from, { long: true })} – ${fmtDate(sel.to, { long: true })}`}
           </p>
         </div>
         <div className="au-tok-cells">
@@ -1008,7 +1022,9 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
                 </p>
                 {sel.compare.sameSpan && (
                   <p className="au-tok-note">
-                    {live ? `${sel.days}일째 진행 중` : `${fmtDate(sel.to, { long: true })}까지`} · 같은 기간끼리 비교해요
+                    {kind === "day"
+                      ? "오늘 진행 중 · 어제 같은 시간까지와 비교해요"
+                      : `${live ? `${sel.days}일째 진행 중` : `${fmtDate(sel.to, { long: true })}까지`} · 같은 기간끼리 비교해요`}
                   </p>
                 )}
               </>
@@ -1017,30 +1033,59 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
                 {sel.noCompare === "clipped"
                   ? `기록이 ${fmtDate(sel.from, { long: true })}에 시작돼 비교하지 않아요`
                   : sel.noCompare === "prevClipped"
-                    ? `${kind === "month" ? "지난달은" : "지난주는"} 기록이 ${fmtDate(firstDay, { long: true })}에 시작돼 비교하지 않아요`
+                    ? `${kind === "day" ? "전날은" : kind === "week" ? "지난주는" : "지난달은"} 기록이 ${fmtDate(firstDay, { long: true })}에 시작돼 비교하지 않아요`
                     : "비교할 이전 기간이 없어요"}
               </p>
             )}
           </section>
 
           <section className="au-tok-cell">
-            <h4>날짜</h4>
-            <p className="au-tok-line">
-              사용한 날 {sel.activeDays} / {sel.days}일
-            </p>
-            <p className="au-tok-line">하루 평균 {fmt(sel.days > 0 ? sel.total / sel.days : 0, "tokens")}</p>
-            <p className="au-tok-sub">많이 쓴 날</p>
-            {sel.topDays.length > 0 ? (
-              <ul className="au-tok-list">
-                {sel.topDays.map((d) => (
-                  <li key={d.date}>
-                    <span className="au-tok-name">{fmtDate(d.date, { weekday: true })}</span>
-                    <b>{fmt(d.total, "tokens")}</b>
-                  </li>
-                ))}
-              </ul>
+            <h4>{kind === "day" ? "시간" : "날짜"}</h4>
+            {kind === "day" ? (
+              <>
+                <p className="au-tok-sub">많이 쓴 시간</p>
+                {hours ? (
+                  <>
+                    {busyHours.length > 0 ? (
+                      <ul className="au-tok-list">
+                        {busyHours.map((h) => (
+                          <li key={h.hour}>
+                            <span className="au-tok-name">{h.hour}시</span>
+                            <b>{fmt(h.v, "tokens")}</b>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="au-tok-note">–</p>
+                    )}
+                    <p className="au-tok-line">
+                      사용한 시간대 {usedHours} / {elapsedHours}시간
+                    </p>
+                  </>
+                ) : (
+                  <p className="au-tok-note">시간별 기록 없음</p>
+                )}
+              </>
             ) : (
-              <p className="au-tok-note">–</p>
+              <>
+                <p className="au-tok-line">
+                  사용한 날 {sel.activeDays} / {sel.days}일
+                </p>
+                <p className="au-tok-line">하루 평균 {fmt(sel.days > 0 ? sel.total / sel.days : 0, "tokens")}</p>
+                <p className="au-tok-sub">많이 쓴 날</p>
+                {sel.topDays.length > 0 ? (
+                  <ul className="au-tok-list">
+                    {sel.topDays.map((d) => (
+                      <li key={d.date}>
+                        <span className="au-tok-name">{fmtDate(d.date, { weekday: true })}</span>
+                        <b>{fmt(d.total, "tokens")}</b>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="au-tok-note">–</p>
+                )}
+              </>
             )}
           </section>
 

@@ -524,7 +524,7 @@ export function PeriodBars(props: {
       {hp && hover !== null && (
         <Tooltip x={cx(hover)} y={BAR_PAD.top - 8} width={width}>
           <div className="au-tip-date">
-            {fmtDate(hp.from)}–{fmtDate(hp.to)}
+            {hp.from === hp.to ? fmtDate(hp.from) : `${fmtDate(hp.from)}–${fmtDate(hp.to)}`}
             {hp.inProgress && <span className="au-tip-tag">{partial}</span>}
           </div>
           {hp.clipped && <div className="au-tip-date">기록 시작 {fmtDate(hp.from)}</div>}

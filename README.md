@@ -96,7 +96,7 @@ Codex logs that Hermes Agent writes (~/.hermes/codex*/sessions) are read too. If
 - **Leverage.** One bar of your time next to the agents' time drawn as that many copies of it, with per-agent leverage.
 - **Agent share.** 100% bars of who did the work, before vs. now.
 - **Models.** Top models by number of responses.
-- **Tokens by month / week.** Calendar months or Monday-start weeks, stacked by agent. Pick a bar to see how its total is built: input + output, each agent's share, the period before, the top days, list-price cost, and how much came from the tokscale cache. Pick a start and end period. Export them as CSV with the columns you choose (per-agent columns are off by default), PNG, or PDF through the print dialog.
+- **Tokens by day / week / month.** Days, Monday-start weeks, or calendar months, stacked by agent. Pick a bar to see how its total is built: input + output, each agent's share, the period before, the top days, list-price cost, and how much came from the tokscale cache. Pick a start and end period. Export them as CSV with the columns you choose (per-agent columns are off by default), PNG, or PDF through the print dialog. For a day, the basis shows its busiest hours.
 - **Activity.** A contribution-style calendar of up to a year, fitted to the width.
 - **Table view.** The same numbers as a table (hourly in *today* mode).
 

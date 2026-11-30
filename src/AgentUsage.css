@@ -1124,6 +1124,7 @@ b.au-leak-num {
 }
 
 .au-tok-tools {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1204,6 +1205,7 @@ b.au-leak-num {
     box-shadow: none;
   }
   html.au-print-tokens .au-tok-export,
+  html.au-print-tokens .au-tok-csv,
   html.au-print-tokens .au-tok-slot {
     display: none;
   }
@@ -1213,6 +1215,97 @@ b.au-leak-num {
   }
 }
 
+.au-tok {
+  position: relative;
+}
+.au-tok-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.au-tok-range select,
+.au-tok-range button {
+  border: 1px solid var(--border);
+  background: transparent;
+  padding: 6px 12px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-2);
+}
+.au-tok-range select {
+  background: var(--surface);
+  color: var(--ink);
+}
+.au-tok-range button {
+  cursor: pointer;
+  white-space: nowrap;
+}
+.au-tok-range button:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.au-tok-range button[aria-pressed="true"] {
+  background: var(--surface-2);
+  color: var(--ink);
+  font-weight: 650;
+}
+.au-tok-csv {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 3;
+  min-width: 220px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-pop);
+}
+.au-tok-csv h3 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.au-tok-csv ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.au-tok-csv label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.au-tok-csv-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+.au-tok-csv-foot button {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  cursor: pointer;
+  padding: 6px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.au-tok-csv-foot small {
+  font-size: 12px;
+  color: var(--text-3);
+}
 /* ---------- small screens ---------- */
 
 @media (max-width: 760px) {

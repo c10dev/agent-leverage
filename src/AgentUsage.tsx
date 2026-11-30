@@ -2,6 +2,7 @@ import { toPng } from "html-to-image";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarHeatmap, PeriodBars, TodayChart, TrendChart } from "./charts";
 import {
+  DEFAULT_PERIODS,
   LEAK_RULES,
   METRICS,
   METRIC_KEYS,
@@ -16,6 +17,8 @@ import {
   fmtRatio,
   hourlySeries,
   periodLabel,
+  periodName,
+  resolveRange,
   sum,
   tokenPeriods,
   valueUntil,
@@ -25,9 +28,10 @@ import {
   type LeakStat,
   type MetricKey,
   type PeriodKind,
+  type PeriodRange,
   type UsageData,
 } from "./usage";
-import { download, exportName, inlineSvgStyles, tokensCsv } from "./exportTokens";
+import { CSV_COLUMNS, DEFAULT_CSV_COLUMNS, download, exportName, inlineSvgStyles, tokensCsv, type CsvColumn } from "./exportTokens";
 import "./AgentUsage.css";
 
 /** 1 = today, compared with yesterday up to the same time */
@@ -674,6 +678,23 @@ function LeakCard({ data, view, agents }: { data: UsageData; view: View; agents:
 
 // ---------- tokens by month / week ----------
 
+const CSV_STORAGE_KEY = "au-tok-csv-columns";
+
+/** Saved CSV column choice. Unreadable or unknown values fall back to the defaults. */
+function loadCsvColumns(): CsvColumn[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(CSV_STORAGE_KEY) ?? "null");
+    const known = CSV_COLUMNS.map((c) => c.key);
+    if (Array.isArray(v)) {
+      const cols = known.filter((k) => v.includes(k));
+      if (cols.length > 0) return cols;
+    }
+  } catch {
+    // ignore: use the defaults
+  }
+  return DEFAULT_CSV_COLUMNS;
+}
+
 function TokenCard(props: { data: UsageData; end: string; live: boolean; agents: string[]; color: (a: string) => string }) {
   const { data, end, live, agents, color } = props;
   const [kind, setKind] = useState<PeriodKind>("month");
@@ -683,11 +704,67 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
   const printPending = useRef(false);
   const now = wallClock(data.generatedAt, data.timeZone);
   const until = live ? now.hours + now.minutes / 60 : 24;
-  const periods = useMemo(() => tokenPeriods(data, agents, kind, end, live, until), [data, agents.join(","), kind, end, live, until]);
-  if (periods.length === 0 || periods.every((p) => p.total === 0)) return null;
+  const [range, setRange] = useState<PeriodRange>(null);
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [csvCols, setCsvCols] = useState<CsvColumn[]>(loadCsvColumns);
+  const csvBtn = useRef<HTMLButtonElement>(null);
+  const csvPanel = useRef<HTMLDivElement>(null);
+  const all = useMemo(() => tokenPeriods(data, agents, kind, end, live, until, 0), [data, agents.join(","), kind, end, live, until]);
 
-  const fileName = exportName(kind, end, agents, Object.keys(data.agents));
-  const exportCsv = () => download(`${fileName}.csv`, tokensCsv(data, periods, kind, agents, live), "text/csv;charset=utf-8");
+  // a closed card leaves no panel behind, and a new unit or agent filter changes what the panel would export
+  useEffect(() => setCsvOpen(false), [kind, agents.join(",")]);
+
+  useEffect(() => {
+    if (!csvOpen) return;
+    csvPanel.current?.querySelector("input")?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setCsvOpen(false);
+      csvBtn.current?.focus();
+    };
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!csvPanel.current?.contains(t) && !csvBtn.current?.contains(t)) setCsvOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [csvOpen]);
+
+  if (all.length === 0 || all.every((p) => p.total === 0)) return null;
+
+  const lastIdx = all.length - 1;
+  const [fromIdx, toIdx] = resolveRange(all, range, DEFAULT_PERIODS[kind]);
+  const periods = all.slice(fromIdx, toIdx + 1);
+  // Choosing the last period as the end keeps the range open at the end, so new periods join it.
+  const endKey = (key: string) => (key === all[lastIdx].key ? null : key);
+  const setFrom = (key: string) => {
+    const i = all.findIndex((p) => p.key === key);
+    setRange({ from: key, to: i > toIdx ? endKey(key) : range ? range.to : null });
+  };
+  const setTo = (key: string) => {
+    const i = all.findIndex((p) => p.key === key);
+    setRange({ from: i < fromIdx ? key : range ? range.from : all[fromIdx].key, to: endKey(key) });
+  };
+
+  const fileName = exportName(kind, periods, agents, Object.keys(data.agents));
+  const toggleCsv = (c: CsvColumn) => {
+    const next = CSV_COLUMNS.map((x) => x.key).filter((k) => (k === c ? !csvCols.includes(k) : csvCols.includes(k)));
+    setCsvCols(next);
+    try {
+      localStorage.setItem(CSV_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // storage can be blocked; the choice then lasts for this visit only
+    }
+  };
+  const exportCsv = () => {
+    download(`${fileName}.csv`, tokensCsv(data, periods, kind, agents, live, csvCols), "text/csv;charset=utf-8");
+    setCsvOpen(false);
+    csvBtn.current?.focus();
+  };
   const exportImage = async () => {
     const el = rootRef.current;
     if (!el) return;
@@ -697,7 +774,7 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
       const url = await toPng(el, {
         pixelRatio: 2,
         backgroundColor: getComputedStyle(el).backgroundColor,
-        filter: (node) => !(node instanceof HTMLElement && node.classList.contains("au-tok-export")),
+        filter: (node) => !(node instanceof HTMLElement && (node.classList.contains("au-tok-export") || node.classList.contains("au-tok-csv"))),
       });
       download(`${fileName}.png`, await (await fetch(url)).blob(), "image/png");
       setImageState("idle");
@@ -754,6 +831,17 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
   const sel = periods[selIndex];
   const firstDay = data.days.reduce((m, d) => (d.date < m ? d.date : m), data.days[0].date);
   const label = periodLabel(sel, kind, sel === periods[0]);
+  // a day's basis shows its busiest hours instead of busiest days
+  // a day that is not in data.days had no usage (the collector writes only active days, with hourly)
+  const dayRec = kind === "day" ? data.days.find((d) => d.date === sel.start) : undefined;
+  const hours = kind !== "day" ? null : !dayRec ? new Array<number>(24).fill(0) : dayRec.hourly ? hourlySeries(data, agents, "tokens", sel.start).total : null;
+  const busyHours = (hours ?? [])
+    .map((v, hour) => ({ hour, v }))
+    .filter((h) => h.v > 0)
+    .sort((a, b) => b.v - a.v)
+    .slice(0, 3);
+  const usedHours = (hours ?? []).filter((v) => v > 0).length;
+  const elapsedHours = sel.inProgress ? Math.min(24, Math.floor(until) + 1) : 24;
   const multi = agents.length > 1;
   const name = (a: string) => data.agents[a] ?? a;
   const rows = agents.map((a) => ({ a, ...sel.byAgent[a] }));
@@ -780,11 +868,18 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
       <div className="au-card-head">
         <div>
           <h2>토큰 사용량</h2>
-          <p className="au-card-sub">입력 + 출력 · 캐시 읽기 제외 · {kind === "month" ? "달력 월" : "월요일 시작 주"}</p>
+          <p className="au-card-sub">입력 + 출력 · 캐시 읽기 제외 · {kind === "day" ? "하루 단위" : kind === "week" ? "월요일 시작 주" : "달력 월"}</p>
         </div>
         <div className="au-tok-tools">
           <div className="au-tok-export" role="group" aria-label="내보내기">
-            <button type="button" aria-label="CSV로 내보내기" onClick={exportCsv}>
+            <button
+              type="button"
+              ref={csvBtn}
+              aria-label="CSV로 내보내기"
+              aria-expanded={csvOpen}
+              aria-controls="au-tok-csv-panel"
+              onClick={() => setCsvOpen((o) => !o)}
+            >
               CSV
             </button>
             <button type="button" aria-label="PDF로 내보내기" onClick={exportPdf}>
@@ -804,12 +899,63 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
             label="단위"
             value={kind}
             options={[
-              { value: "month", label: "월별" },
+              { value: "day", label: "일별" },
               { value: "week", label: "주별" },
+              { value: "month", label: "월별" },
             ]}
-            onChange={(v) => setKind(v as PeriodKind)}
+            onChange={(v) => {
+              setKind(v as PeriodKind);
+              setRange(null);
+              setSelectedKey("");
+            }}
           />
+          {csvOpen && (
+            <div className="au-tok-csv" id="au-tok-csv-panel" role="dialog" aria-label="CSV 열" ref={csvPanel}>
+              <h3>CSV 열</h3>
+              <ul>
+                {CSV_COLUMNS.map((c) => (
+                  <li key={c.key}>
+                    <label>
+                      <input type="checkbox" checked={csvCols.includes(c.key)} onChange={() => toggleCsv(c.key)} />
+                      {c.label}
+                    </label>
+                  </li>
+                ))}
+              </ul>
+              <div className="au-tok-csv-foot">
+                <button type="button" onClick={exportCsv}>
+                  내려받기
+                </button>
+                <small>{periods.length}개 기간</small>
+              </div>
+            </div>
+          )}
         </div>
+      </div>
+
+      <div className="au-tok-range">
+        <span>기간</span>
+        <select aria-label="시작" value={all[fromIdx].key} onChange={(e) => setFrom(e.target.value)}>
+          {all.map((p) => (
+            <option key={p.key} value={p.key}>
+              {periodName(p, kind)}
+            </option>
+          ))}
+        </select>
+        <span aria-hidden>–</span>
+        <select aria-label="끝" value={all[toIdx].key} onChange={(e) => setTo(e.target.value)}>
+          {all.map((p) => (
+            <option key={p.key} value={p.key}>
+              {periodName(p, kind)}
+            </option>
+          ))}
+        </select>
+        <button type="button" aria-pressed={range !== null && range.from === null && range.to === null} onClick={() => setRange({ from: null, to: null })}>
+          전체
+        </button>
+        <button type="button" aria-pressed={range === null} onClick={() => setRange(null)}>
+          최근
+        </button>
       </div>
 
       {multi && (
@@ -828,7 +974,7 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
         <div className="au-tok-basis-head">
           <h3>산출 근거 · {label}</h3>
           <p>
-            {fmtDate(sel.from, { long: true })} – {fmtDate(sel.to, { long: true })}
+            {sel.from === sel.to ? fmtDate(sel.from, { long: true }) : `${fmtDate(sel.from, { long: true })} – ${fmtDate(sel.to, { long: true })}`}
           </p>
         </div>
         <div className="au-tok-cells">
@@ -876,7 +1022,9 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
                 </p>
                 {sel.compare.sameSpan && (
                   <p className="au-tok-note">
-                    {live ? `${sel.days}일째 진행 중` : `${fmtDate(sel.to, { long: true })}까지`} · 같은 기간끼리 비교해요
+                    {kind === "day"
+                      ? "오늘 진행 중 · 어제 같은 시간까지와 비교해요"
+                      : `${live ? `${sel.days}일째 진행 중` : `${fmtDate(sel.to, { long: true })}까지`} · 같은 기간끼리 비교해요`}
                   </p>
                 )}
               </>
@@ -885,30 +1033,59 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
                 {sel.noCompare === "clipped"
                   ? `기록이 ${fmtDate(sel.from, { long: true })}에 시작돼 비교하지 않아요`
                   : sel.noCompare === "prevClipped"
-                    ? `${kind === "month" ? "지난달은" : "지난주는"} 기록이 ${fmtDate(firstDay, { long: true })}에 시작돼 비교하지 않아요`
+                    ? `${kind === "day" ? "전날은" : kind === "week" ? "지난주는" : "지난달은"} 기록이 ${fmtDate(firstDay, { long: true })}에 시작돼 비교하지 않아요`
                     : "비교할 이전 기간이 없어요"}
               </p>
             )}
           </section>
 
           <section className="au-tok-cell">
-            <h4>날짜</h4>
-            <p className="au-tok-line">
-              사용한 날 {sel.activeDays} / {sel.days}일
-            </p>
-            <p className="au-tok-line">하루 평균 {fmt(sel.days > 0 ? sel.total / sel.days : 0, "tokens")}</p>
-            <p className="au-tok-sub">많이 쓴 날</p>
-            {sel.topDays.length > 0 ? (
-              <ul className="au-tok-list">
-                {sel.topDays.map((d) => (
-                  <li key={d.date}>
-                    <span className="au-tok-name">{fmtDate(d.date, { weekday: true })}</span>
-                    <b>{fmt(d.total, "tokens")}</b>
-                  </li>
-                ))}
-              </ul>
+            <h4>{kind === "day" ? "시간" : "날짜"}</h4>
+            {kind === "day" ? (
+              <>
+                <p className="au-tok-sub">많이 쓴 시간</p>
+                {hours ? (
+                  <>
+                    {busyHours.length > 0 ? (
+                      <ul className="au-tok-list">
+                        {busyHours.map((h) => (
+                          <li key={h.hour}>
+                            <span className="au-tok-name">{h.hour}시</span>
+                            <b>{fmt(h.v, "tokens")}</b>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="au-tok-note">–</p>
+                    )}
+                    <p className="au-tok-line">
+                      사용한 시간대 {usedHours} / {elapsedHours}시간
+                    </p>
+                  </>
+                ) : (
+                  <p className="au-tok-note">시간별 기록 없음</p>
+                )}
+              </>
             ) : (
-              <p className="au-tok-note">–</p>
+              <>
+                <p className="au-tok-line">
+                  사용한 날 {sel.activeDays} / {sel.days}일
+                </p>
+                <p className="au-tok-line">하루 평균 {fmt(sel.days > 0 ? sel.total / sel.days : 0, "tokens")}</p>
+                <p className="au-tok-sub">많이 쓴 날</p>
+                {sel.topDays.length > 0 ? (
+                  <ul className="au-tok-list">
+                    {sel.topDays.map((d) => (
+                      <li key={d.date}>
+                        <span className="au-tok-name">{fmtDate(d.date, { weekday: true })}</span>
+                        <b>{fmt(d.total, "tokens")}</b>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="au-tok-note">–</p>
+                )}
+              </>
             )}
           </section>
 
@@ -954,7 +1131,7 @@ function TokenCard(props: { data: UsageData; end: string; live: boolean; agents:
                 return (
                   <tr key={p.key}>
                     <td>
-                      {periodLabel(p, kind, true)}
+                      {periodName(p, kind)}
                       {p.inProgress ? (live ? " (진행 중)" : " (일부)") : ""}
                     </td>
                     {multi && ps.map((t, i) => <td key={agents[i]}>{fmt(t.input + t.output, "tokens")}</td>)}

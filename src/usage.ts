@@ -302,9 +302,12 @@ export function fmtDate(s: string, opts: { weekday?: boolean; long?: boolean } =
   return opts.weekday ? `${base} (${WEEKDAYS[d.getDay()]})` : base;
 }
 
-// --- token totals by month / week ---
+// --- token totals by day / week / month ---
 
-export type PeriodKind = "month" | "week";
+export type PeriodKind = "day" | "week" | "month";
+
+/** How many periods the card shows by default. */
+export const DEFAULT_PERIODS: Record<PeriodKind, number> = { day: 30, week: 26, month: 24 };
 
 export type AgentTokens = {
   input: number; // sum of inputTokens
@@ -315,7 +318,7 @@ export type AgentTokens = {
 };
 
 export type TokenPeriod = {
-  key: string; // month: "2026-11", week: Monday "2026-11-23"
+  key: string; // day: "2026-11-30", week: Monday "2026-11-23", month: "2026-11"
   start: string; // first calendar day of the period
   last: string; // last calendar day of the period (Sunday, or month end)
   from: string; // first day counted = max(start, first day in data)
@@ -338,9 +341,10 @@ const dayDiff = (a: string, b: string) => {
   return Math.round((Date.UTC(yb, mb - 1, db) - Date.UTC(ya, ma - 1, da)) / 86400000);
 };
 
-const periodStart = (s: string, kind: PeriodKind) => (kind === "week" ? weekStart(s) : `${s.slice(0, 7)}-01`);
+const periodStart = (s: string, kind: PeriodKind) => (kind === "day" ? s : kind === "week" ? weekStart(s) : `${s.slice(0, 7)}-01`);
 
 function periodLast(start: string, kind: PeriodKind): string {
+  if (kind === "day") return start;
   if (kind === "week") return addDays(start, 6);
   const d = parseDay(start);
   return dayKey(new Date(d.getFullYear(), d.getMonth() + 1, 0));
@@ -350,9 +354,15 @@ function nextPeriodStart(start: string, kind: PeriodKind): string {
   return addDays(periodLast(start, kind), 1);
 }
 
+const PREV_LABEL: Record<PeriodKind, { whole: string; same: string }> = {
+  day: { whole: "전날", same: "어제 같은 시간까지" },
+  week: { whole: "지난주", same: "지난주 같은 요일까지" },
+  month: { whole: "지난달", same: "지난달 같은 기간" },
+};
+
 /**
  * Periods from the one containing data.days[0].date through the one containing `end`, oldest first.
- * Empty periods are included with zeros. At most `max` periods, the most recent ones (default 24 months / 26 weeks).
+ * Empty periods are included with zeros. At most `max` periods, the most recent ones (default 30 days / 26 weeks / 24 months).
  * `until`: hours elapsed on `end` when live (fractional), else 24.
  */
 export function tokenPeriods(
@@ -362,7 +372,7 @@ export function tokenPeriods(
   end: string,
   live: boolean,
   until: number,
-  max: number = kind === "month" ? 24 : 26,
+  max: number = DEFAULT_PERIODS[kind],
 ): TokenPeriod[] {
   if (data.days.length === 0) return [];
   const firstDay = data.days.reduce((m, d) => (d.date < m ? d.date : m), data.days[0].date);
@@ -428,27 +438,61 @@ export function tokenPeriods(
     else if (prev.clipped) cur.noCompare = "prevClipped";
     if (cur.noCompare) continue;
     if (!cur.inProgress) {
-      cur.compare = { value: prev.total, label: kind === "month" ? "지난달" : "지난주", sameSpan: false };
+      cur.compare = { value: prev.total, label: PREV_LABEL[kind].whole, sameSpan: false };
       continue;
     }
     // same elapsed stretch: the first n-1 days of the period before, plus its n-th day up to the same clock time
     const n = cur.days;
     if (prev.days < n) {
-      cur.compare = { value: prev.total, label: kind === "month" ? "지난달 전체" : "지난주 전체", sameSpan: false };
+      cur.compare = { value: prev.total, label: kind === "day" ? "전날" : kind === "month" ? "지난달 전체" : "지난주 전체", sameSpan: false };
       continue;
     }
     const nth = addDays(prev.start, n - 1);
     const hourly = index.get(nth)?.hourly;
     const nthValue = live && hourly ? valueUntil(hourlySeries(data, agents, "tokens", nth).total, hoursOnEnd) : dayValue(nth);
     const value = sum(dailySeries(data, agents, "tokens", prev.start, n - 1)) + nthValue;
-    cur.compare = { value, label: kind === "month" ? "지난달 같은 기간" : "지난주 같은 요일까지", sameSpan: true };
+    cur.compare = { value, label: PREV_LABEL[kind].same, sameSpan: true };
   }
   return max > 0 && out.length > max ? out.slice(1) : out;
 }
 
-/** month: "11월" ("2026년 1월" when the month is January or the first one shown), week: "11/23 주". Used for axis and headings. */
+/** day: "11/30", month: "11월" ("2026년 1월" when the month is January or the first one shown), week: "11/23 주". Used for axis and headings. */
 export function periodLabel(p: TokenPeriod, kind: PeriodKind, first: boolean): string {
   const d = parseDay(p.start);
+  if (kind === "day") return `${d.getMonth() + 1}/${d.getDate()}`;
   if (kind === "week") return `${d.getMonth() + 1}/${d.getDate()} 주`;
   return first || d.getMonth() === 0 ? `${d.getFullYear()}년 ${d.getMonth() + 1}월` : `${d.getMonth() + 1}월`;
+}
+
+/** Period name that always has the year: "2026년 11월", "2026년 11/23 주". Used where the year must be clear (lists, tables, files). */
+export function periodName(p: TokenPeriod, kind: PeriodKind): string {
+  const d = parseDay(p.start);
+  if (kind === "day") return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일`;
+  return kind === "week" ? `${d.getFullYear()}년 ${d.getMonth() + 1}/${d.getDate()} 주` : `${d.getFullYear()}년 ${d.getMonth() + 1}월`;
+}
+
+/** `null`: the default range (latest periods). `from: null`: start at the first period. `to: null`: end at the last period, even when new ones appear. */
+export type PeriodRange = { from: string | null; to: string | null } | null;
+
+/** [fromIndex, toIndex] in `all` for `range`; `def` = DEFAULT_PERIODS[kind]. Keys that are gone snap to the nearest period. */
+export function resolveRange(all: TokenPeriod[], range: PeriodRange, def: number): [number, number] {
+  const last = all.length - 1;
+  if (last < 0) return [0, 0];
+  if (range === null) return [Math.max(0, all.length - def), last];
+  let from = 0;
+  if (range.from !== null) {
+    const i = all.findIndex((p) => p.key >= range.from!);
+    from = i >= 0 ? i : last;
+  }
+  let to = last;
+  if (range.to !== null) {
+    to = 0;
+    for (let i = last; i >= 0; i--) {
+      if (all[i].key <= range.to) {
+        to = i;
+        break;
+      }
+    }
+  }
+  return [Math.min(from, to), to];
 }

@@ -452,3 +452,35 @@ export function periodLabel(p: TokenPeriod, kind: PeriodKind, first: boolean): s
   if (kind === "week") return `${d.getMonth() + 1}/${d.getDate()} 주`;
   return first || d.getMonth() === 0 ? `${d.getFullYear()}년 ${d.getMonth() + 1}월` : `${d.getMonth() + 1}월`;
 }
+
+/** Period name that always has the year: "2026년 11월", "2026년 11/23 주". Used where the year must be clear (lists, tables, files). */
+export function periodName(p: TokenPeriod, kind: PeriodKind): string {
+  const d = parseDay(p.start);
+  return kind === "week" ? `${d.getFullYear()}년 ${d.getMonth() + 1}/${d.getDate()} 주` : `${d.getFullYear()}년 ${d.getMonth() + 1}월`;
+}
+
+/** `null`: the default range (latest periods). `from: null`: start at the first period. `to: null`: end at the last period, even when new ones appear. */
+export type PeriodRange = { from: string | null; to: string | null } | null;
+
+/** [fromIndex, toIndex] in `all` for `range`; `def` = default count (24 or 26). Keys that are gone snap to the nearest period. */
+export function resolveRange(all: TokenPeriod[], range: PeriodRange, def: number): [number, number] {
+  const last = all.length - 1;
+  if (last < 0) return [0, 0];
+  if (range === null) return [Math.max(0, all.length - def), last];
+  let from = 0;
+  if (range.from !== null) {
+    const i = all.findIndex((p) => p.key >= range.from!);
+    from = i >= 0 ? i : last;
+  }
+  let to = last;
+  if (range.to !== null) {
+    to = 0;
+    for (let i = last; i >= 0; i--) {
+      if (all[i].key <= range.to) {
+        to = i;
+        break;
+      }
+    }
+  }
+  return [Math.min(from, to), to];
+}

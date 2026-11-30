@@ -67,7 +67,7 @@ flowchart LR
 
 Extra account folders are merged into the same agent. The ids above de-duplicate anything that appears in more than one folder.
 
-Codex logs that Hermes Agent writes (~/.hermes/codex*/sessions) are read too. If a tokscale cache exists (~/.config/tokscale/cache/tui-data-cache.json), its hourly Codex token totals fill hours where the logs have fewer tokens, for example after old session files were deleted. These hours have tokens only: no sessions, prompts, or active time. The credentials file next to the cache is never read.
+Codex logs that Hermes Agent writes (~/.hermes/codex*/sessions) are read too. If a tokscale cache exists (~/.config/tokscale/cache/tui-data-cache.json), its hourly Codex token totals fill hours where the logs have fewer tokens, for example after old session files were deleted. These hours have tokens only: no sessions, prompts, or active time. The credentials file next to the cache is never read. Days that took tokens from the cache carry `filledTokens` per agent, so the dashboard can show that share.
 
 ## Metrics
 
@@ -96,6 +96,7 @@ Codex logs that Hermes Agent writes (~/.hermes/codex*/sessions) are read too. If
 - **Leverage.** One bar of your time next to the agents' time drawn as that many copies of it, with per-agent leverage.
 - **Agent share.** 100% bars of who did the work, before vs. now.
 - **Models.** Top models by number of responses.
+- **Tokens by month / week.** Calendar months or Monday-start weeks, stacked by agent. Pick a bar to see how its total is built: input + output, each agent's share, the period before, the top days, list-price cost, and how much came from the tokscale cache. Export the card as CSV (the periods on screen, up to 24 months or 26 weeks, raw numbers), PNG, or PDF through the print dialog.
 - **Activity.** A contribution-style calendar of up to a year, fitted to the width.
 - **Table view.** The same numbers as a table (hourly in *today* mode).
 

@@ -16,6 +16,7 @@ export type Metrics = {
   activeMinutes: number;
   humanMinutes?: number; // my time at the keyboard, estimated from prompt times
   costUsd?: number; // list-price USD of requests that have a price
+  filledTokens?: number; // input + output from the tokscale cache, not from logs
   unpricedTokens?: number; // tokens of requests with no price
   leaks?: Partial<Record<LeakRule, LeakStat>>; // Claude Code only; days with a leak
 };
@@ -299,4 +300,155 @@ export function fmtDate(s: string, opts: { weekday?: boolean; long?: boolean } =
   const d = parseDay(s);
   const base = opts.long ? `${d.getMonth() + 1}월 ${d.getDate()}일` : `${d.getMonth() + 1}/${d.getDate()}`;
   return opts.weekday ? `${base} (${WEEKDAYS[d.getDay()]})` : base;
+}
+
+// --- token totals by month / week ---
+
+export type PeriodKind = "month" | "week";
+
+export type AgentTokens = {
+  input: number; // sum of inputTokens
+  output: number; // sum of outputTokens
+  cache: number; // sum of cacheTokens (cache reads; not in the total)
+  cost: number; // sum of costUsd ?? 0
+  filled: number; // sum of filledTokens ?? 0
+};
+
+export type TokenPeriod = {
+  key: string; // month: "2026-11", week: Monday "2026-11-23"
+  start: string; // first calendar day of the period
+  last: string; // last calendar day of the period (Sunday, or month end)
+  from: string; // first day counted = max(start, first day in data)
+  to: string; // last day counted = min(last, end)
+  days: number; // calendar days from..to, inclusive
+  activeDays: number; // days in from..to whose total > 0
+  inProgress: boolean; // to === end && (to < last || live): the period holds `end` and is not over yet
+  clipped: boolean; // from > start (data begins inside this period)
+  byAgent: Record<string, AgentTokens>; // only the selected agents, every one present (zeros allowed)
+  total: number; // sum over agents of input + output
+  topDays: { date: string; total: number }[]; // up to 3 days with total > 0, largest first
+  /** previous period, for comparison. null when there is no fair comparison. */
+  compare: { value: number; label: string; sameSpan: boolean } | null;
+  noCompare: "clipped" | "prevClipped" | "noPrev" | null; // why compare is null
+};
+
+const dayDiff = (a: string, b: string) => {
+  const [ya, ma, da] = a.split("-").map(Number);
+  const [yb, mb, db] = b.split("-").map(Number);
+  return Math.round((Date.UTC(yb, mb - 1, db) - Date.UTC(ya, ma - 1, da)) / 86400000);
+};
+
+const periodStart = (s: string, kind: PeriodKind) => (kind === "week" ? weekStart(s) : `${s.slice(0, 7)}-01`);
+
+function periodLast(start: string, kind: PeriodKind): string {
+  if (kind === "week") return addDays(start, 6);
+  const d = parseDay(start);
+  return dayKey(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+}
+
+function nextPeriodStart(start: string, kind: PeriodKind): string {
+  return addDays(periodLast(start, kind), 1);
+}
+
+/**
+ * Periods from the one containing data.days[0].date through the one containing `end`, oldest first.
+ * Empty periods are included with zeros. At most `max` periods, the most recent ones (default 24 months / 26 weeks).
+ * `until`: hours elapsed on `end` when live (fractional), else 24.
+ */
+export function tokenPeriods(
+  data: UsageData,
+  agents: string[],
+  kind: PeriodKind,
+  end: string,
+  live: boolean,
+  until: number,
+  max: number = kind === "month" ? 24 : 26,
+): TokenPeriod[] {
+  if (data.days.length === 0) return [];
+  const firstDay = data.days.reduce((m, d) => (d.date < m ? d.date : m), data.days[0].date);
+  const index = new Map(data.days.map((d) => [d.date, d]));
+  const dayValue = (date: string) => dayTotal(data, index.get(date), agents, "tokens");
+  const starts: string[] = [];
+  const lastStart = periodStart(end, kind);
+  for (let s = periodStart(firstDay, kind); s <= lastStart; s = nextPeriodStart(s, kind)) starts.push(s);
+  // one extra period at the front, so the first bar shown still gets its comparison
+  const shown = max > 0 ? starts.slice(-(max + 1)) : starts;
+
+  const out: TokenPeriod[] = [];
+  for (const start of shown) {
+    const last = periodLast(start, kind);
+    const from = start < firstDay ? firstDay : start;
+    const to = last < end ? last : end;
+    const days = Math.max(0, dayDiff(from, to) + 1);
+    const byAgent: Record<string, AgentTokens> = Object.fromEntries(agents.map((a) => [a, { input: 0, output: 0, cache: 0, cost: 0, filled: 0 }]));
+    const perDay: { date: string; total: number }[] = [];
+    for (let i = 0; i < days; i++) {
+      const date = addDays(from, i);
+      const day = index.get(date);
+      if (!day) continue;
+      for (const a of agents) {
+        const m = day.agents[a];
+        if (!m) continue;
+        const t = byAgent[a];
+        t.input += m.inputTokens;
+        t.output += m.outputTokens;
+        t.cache += m.cacheTokens;
+        t.cost += m.costUsd ?? 0;
+        t.filled += m.filledTokens ?? 0;
+      }
+      perDay.push({ date, total: dayValue(date) });
+    }
+    out.push({
+      key: kind === "month" ? start.slice(0, 7) : start,
+      start,
+      last,
+      from,
+      to,
+      days,
+      activeDays: perDay.filter((d) => d.total > 0).length,
+      inProgress: to === end && (to < last || live),
+      clipped: from > start,
+      byAgent,
+      total: Object.values(byAgent).reduce((s, t) => s + t.input + t.output, 0),
+      topDays: perDay
+        .filter((d) => d.total > 0)
+        .sort((x, y) => y.total - x.total)
+        .slice(0, 3),
+      compare: null,
+      noCompare: null,
+    });
+  }
+
+  const hoursOnEnd = until;
+  for (let i = 0; i < out.length; i++) {
+    const cur = out[i];
+    const prev = out[i - 1];
+    if (cur.clipped) cur.noCompare = "clipped";
+    else if (!prev) cur.noCompare = "noPrev";
+    else if (prev.clipped) cur.noCompare = "prevClipped";
+    if (cur.noCompare) continue;
+    if (!cur.inProgress) {
+      cur.compare = { value: prev.total, label: kind === "month" ? "지난달" : "지난주", sameSpan: false };
+      continue;
+    }
+    // same elapsed stretch: the first n-1 days of the period before, plus its n-th day up to the same clock time
+    const n = cur.days;
+    if (prev.days < n) {
+      cur.compare = { value: prev.total, label: kind === "month" ? "지난달 전체" : "지난주 전체", sameSpan: false };
+      continue;
+    }
+    const nth = addDays(prev.start, n - 1);
+    const hourly = index.get(nth)?.hourly;
+    const nthValue = live && hourly ? valueUntil(hourlySeries(data, agents, "tokens", nth).total, hoursOnEnd) : dayValue(nth);
+    const value = sum(dailySeries(data, agents, "tokens", prev.start, n - 1)) + nthValue;
+    cur.compare = { value, label: kind === "month" ? "지난달 같은 기간" : "지난주 같은 요일까지", sameSpan: true };
+  }
+  return max > 0 && out.length > max ? out.slice(1) : out;
+}
+
+/** month: "11월" ("2026년 1월" when the month is January or the first one shown), week: "11/23 주". Used for axis and headings. */
+export function periodLabel(p: TokenPeriod, kind: PeriodKind, first: boolean): string {
+  const d = parseDay(p.start);
+  if (kind === "week") return `${d.getMonth() + 1}/${d.getDate()} 주`;
+  return first || d.getMonth() === 0 ? `${d.getFullYear()}년 ${d.getMonth() + 1}월` : `${d.getMonth() + 1}월`;
 }

@@ -1,5 +1,19 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { addDays, cumulative, fmt, fmtClock, fmtDate, parseDay, valueUntil, weekStart, type DayPoint, type MetricKey } from "./usage";
+import {
+  addDays,
+  cumulative,
+  fmt,
+  fmtClock,
+  fmtDate,
+  parseDay,
+  periodLabel,
+  valueUntil,
+  weekStart,
+  type DayPoint,
+  type MetricKey,
+  type PeriodKind,
+  type TokenPeriod,
+} from "./usage";
 
 // ---------- shared ----------
 
@@ -356,6 +370,174 @@ export function CalendarHeatmap({ days, metric, end }: { days: Map<string, numbe
           <div className="au-tip-date">{fmtDate(hover.date, { long: true, weekday: true })}</div>
           <div className="au-tip-row">
             <strong>{fmt(days.get(hover.date) ?? 0, metric)}</strong>
+          </div>
+        </Tooltip>
+      )}
+    </div>
+  );
+}
+
+// ---------- token totals by month / week: stacked bars, one per period ----------
+
+const BAR_PAD = { top: 24, right: 8, bottom: 36, left: 40 };
+
+export function PeriodBars(props: {
+  periods: TokenPeriod[];
+  kind: PeriodKind;
+  agents: string[];
+  color: (agent: string) => string;
+  agentName: (agent: string) => string;
+  selected: string;
+  live: boolean;
+  onSelect: (key: string) => void;
+}) {
+  const { periods, kind, agents, color, agentName, selected, live, onSelect } = props;
+  const partial = live ? "진행 중" : "일부";
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
+  const slots = useRef<(HTMLDivElement | null)[]>([]);
+  const height = width < 520 ? 180 : 220;
+  const n = periods.length;
+  const totals = periods.map((p) => p.total);
+  const ticks = niceTicks(Math.max(0, ...totals));
+  const yMax = ticks[ticks.length - 1];
+  const iw = width - BAR_PAD.left - BAR_PAD.right;
+  const ih = height - BAR_PAD.top - BAR_PAD.bottom;
+  const slotW = n > 0 ? iw / n : iw;
+  const barW = Math.min(28, slotW * 0.6);
+  const y = (v: number) => BAR_PAD.top + ih - (v / yMax) * ih;
+  const cx = (i: number) => BAR_PAD.left + slotW * (i + 0.5);
+  const labelEvery = Math.ceil(n / Math.max(2, Math.floor(iw / 72)));
+
+  const pick = (i: number) => {
+    onSelect(periods[i].key);
+    slots.current[i]?.focus();
+  };
+  const onKey = (e: React.KeyboardEvent, i: number) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onSelect(periods[i].key);
+    } else if (e.key === "ArrowLeft" && i > 0) {
+      e.preventDefault();
+      pick(i - 1);
+    } else if (e.key === "ArrowRight" && i < n - 1) {
+      e.preventDefault();
+      pick(i + 1);
+    }
+  };
+
+  /** Segments stack from the baseline in `agents` order. Only the topmost one has rounded corners. */
+  const bar = (p: TokenPeriod, i: number) => {
+    const x0 = cx(i) - barW / 2;
+    const vals = agents.map((a) => p.byAgent[a].input + p.byAgent[a].output);
+    const topAgent = vals.reduce((t, v, k) => (v > 0 ? k : t), -1);
+    let cum = 0;
+    const marks = vals.map((v, k) => {
+      if (v <= 0) return null;
+      const top = y(cum + v);
+      const bottom = y(cum) - (cum > 0 ? 2 : 0);
+      cum += v;
+      const h = bottom - top;
+      if (h <= 0) return null;
+      const fill = { fill: color(agents[k]), fillOpacity: p.inProgress ? 0.45 : 1 };
+      if (k !== topAgent) return <rect key={agents[k]} x={x0} y={top} width={barW} height={h} style={fill} />;
+      const r = Math.min(4, h, barW / 2);
+      const d = `M${x0},${bottom}V${top + r}Q${x0},${top} ${x0 + r},${top}H${x0 + barW - r}Q${x0 + barW},${top} ${x0 + barW},${top + r}V${bottom}Z`;
+      return <path key={agents[k]} d={d} style={fill} />;
+    });
+    let outline = null;
+    if (p.inProgress && cum > 0) {
+      const top = y(cum);
+      const r = Math.min(4, y(0) - top, barW / 2);
+      const d = `M${x0},${y(0)}V${top + r}Q${x0},${top} ${x0 + r},${top}H${x0 + barW - r}Q${x0 + barW},${top} ${x0 + barW},${top + r}V${y(0)}Z`;
+      outline = <path d={d} className="au-tok-outline" />;
+    }
+    return (
+      <g key={p.key} className="au-tok-bar" style={{ opacity: p.key === selected ? 1 : 0.4 }}>
+        {marks}
+        {outline}
+      </g>
+    );
+  };
+
+  const hp = hover !== null ? periods[hover] : null;
+  const first = periods[0];
+
+  return (
+    <div className="au-chart au-tok-chart" ref={ref}>
+      <svg width={width} height={height}>
+        {ticks.map((t) => (
+          <g key={t}>
+            <line className={t === 0 ? "au-baseline" : "au-gridline"} x1={BAR_PAD.left} x2={width - BAR_PAD.right} y1={y(t)} y2={y(t)} />
+            <text className="au-axis" x={BAR_PAD.left - 10} y={y(t)} dy="0.32em" textAnchor="end">
+              {fmt(t, "tokens")}
+            </text>
+          </g>
+        ))}
+        {periods.map((p, i) => (
+          <g key={p.key}>
+            {bar(p, i)}
+            {(n - 1 - i) % labelEvery === 0 && (
+              <text
+                className="au-axis"
+                x={i === n - 1 ? cx(i) + barW / 2 : i === 0 ? cx(i) - barW / 2 : cx(i)}
+                y={height - 22}
+                textAnchor={i === n - 1 ? "end" : i === 0 ? "start" : "middle"}
+              >
+                {periodLabel(p, kind, i === 0)}
+              </text>
+            )}
+            {p.inProgress && p.total > 0 && (
+              <text className="au-axis" x={Math.min(cx(i), width - BAR_PAD.right - 14)} y={y(p.total) - 6} textAnchor="middle">
+                {partial}
+              </text>
+            )}
+          </g>
+        ))}
+        {first?.clipped && (
+          <text className="au-axis" x={cx(0) - barW / 2} y={height - 6} textAnchor="start">
+            기록 시작 {fmtDate(first.from)}
+          </text>
+        )}
+        {periods.map((p, i) =>
+          p.key === selected ? <rect key={p.key} className="au-tok-pick" x={cx(i) - barW / 2} y={y(0) - 1} width={barW} height={2} /> : null,
+        )}
+      </svg>
+      {periods.map((p, i) => (
+        <div
+          key={p.key}
+          ref={(el) => {
+            slots.current[i] = el;
+          }}
+          className="au-tok-slot"
+          role="button"
+          tabIndex={0}
+          aria-pressed={p.key === selected}
+          aria-label={`${periodLabel(p, kind, i === 0)} ${fmt(p.total, "tokens")}${p.inProgress ? ` ${partial}` : ""}`}
+          style={{ left: BAR_PAD.left + slotW * i, width: slotW, height }}
+          onClick={() => onSelect(p.key)}
+          onKeyDown={(e) => onKey(e, i)}
+          onPointerEnter={() => setHover(i)}
+          onPointerLeave={() => setHover(null)}
+        />
+      ))}
+      {hp && hover !== null && (
+        <Tooltip x={cx(hover)} y={BAR_PAD.top - 8} width={width}>
+          <div className="au-tip-date">
+            {fmtDate(hp.from)}–{fmtDate(hp.to)}
+            {hp.inProgress && <span className="au-tip-tag">{partial}</span>}
+          </div>
+          {hp.clipped && <div className="au-tip-date">기록 시작 {fmtDate(hp.from)}</div>}
+          {agents.map((a) => (
+            <div key={a} className="au-tip-row">
+              <i className="au-dot" style={{ background: color(a) }} aria-hidden />
+              <span>{agentName(a)}</span>
+              <strong>{fmt(hp.byAgent[a].input + hp.byAgent[a].output, "tokens")}</strong>
+            </div>
+          ))}
+          <div className="au-tip-row">
+            <span>합계</span>
+            <strong>{fmt(hp.total, "tokens")}</strong>
           </div>
         </Tooltip>
       )}

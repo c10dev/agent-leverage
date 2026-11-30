@@ -519,7 +519,7 @@ const everyPrompt = []; // across all agents — I'm one person, prompting two a
 const unpriced = {}; // model -> tokens, all time
 for (const [agent, src] of Object.entries(merged)) {
   const streams = {}; // Claude Code only: stream -> requests, for cache leaks
-  for (const tuple of Object.values(src.msgs)) {
+  for (const [id, tuple] of Object.entries(src.msgs)) {
     const [ts, input, output, cache, model] = tuple;
     const date = dayKey(ts);
     const b = bucket(date, agent);
@@ -527,6 +527,7 @@ for (const [agent, src] of Object.entries(merged)) {
     b.inputTokens += input;
     b.outputTokens += output;
     b.cacheTokens += cache;
+    if (id.startsWith("tokscale:")) b.filledTokens = (b.filledTokens ?? 0) + input + output;
     hourBucket(date, agent).tokens[hourOf(ts)] += input + output;
     if (model && !model.startsWith("<")) (models[agent] ??= {})[model] = (models[agent][model] ?? 0) + 1;
 

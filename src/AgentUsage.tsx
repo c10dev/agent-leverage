@@ -1,5 +1,6 @@
+import { toPng } from "html-to-image";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarHeatmap, TodayChart, TrendChart } from "./charts";
+import { CalendarHeatmap, PeriodBars, TodayChart, TrendChart } from "./charts";
 import {
   LEAK_RULES,
   METRICS,
@@ -14,15 +15,19 @@ import {
   fmtDate,
   fmtRatio,
   hourlySeries,
+  periodLabel,
   sum,
+  tokenPeriods,
   valueUntil,
   wallClock,
   type Change,
   type LeakRule,
   type LeakStat,
   type MetricKey,
+  type PeriodKind,
   type UsageData,
 } from "./usage";
+import { download, exportName, inlineSvgStyles, tokensCsv } from "./exportTokens";
 import "./AgentUsage.css";
 
 /** 1 = today, compared with yesterday up to the same time */
@@ -255,6 +260,8 @@ export function AgentUsage({ data, endDate, defaultRange = 30, defaultMetric = "
         </div>
 
         <LeakCard data={data} view={view} agents={agents} />
+
+        <TokenCard data={data} end={view.end} live={view.live} agents={agents} color={color} />
 
         <div className="au-card">
           <div className="au-card-head">
@@ -661,6 +668,307 @@ function LeakCard({ data, view, agents }: { data: UsageData; view: View; agents:
           누수에서 뺀 것: 캐시가 살아 있을 때 압축 뒤 다시 짓기 {countOf(["expectedRebuild"])}회 · 프록시 경로 {countOf(["proxied"])}회
         </p>
       )}
+    </div>
+  );
+}
+
+// ---------- tokens by month / week ----------
+
+function TokenCard(props: { data: UsageData; end: string; live: boolean; agents: string[]; color: (a: string) => string }) {
+  const { data, end, live, agents, color } = props;
+  const [kind, setKind] = useState<PeriodKind>("month");
+  const [selectedKey, setSelectedKey] = useState("");
+  const [imageState, setImageState] = useState<"idle" | "busy" | "error">("idle");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const printPending = useRef(false);
+  const now = wallClock(data.generatedAt, data.timeZone);
+  const until = live ? now.hours + now.minutes / 60 : 24;
+  const periods = useMemo(() => tokenPeriods(data, agents, kind, end, live, until), [data, agents.join(","), kind, end, live, until]);
+  if (periods.length === 0 || periods.every((p) => p.total === 0)) return null;
+
+  const fileName = exportName(kind, end, agents, Object.keys(data.agents));
+  const exportCsv = () => download(`${fileName}.csv`, tokensCsv(data, periods, kind, agents, live), "text/csv;charset=utf-8");
+  const exportImage = async () => {
+    const el = rootRef.current;
+    if (!el) return;
+    setImageState("busy");
+    const restore = inlineSvgStyles(el);
+    try {
+      const url = await toPng(el, {
+        pixelRatio: 2,
+        backgroundColor: getComputedStyle(el).backgroundColor,
+        filter: (node) => !(node instanceof HTMLElement && node.classList.contains("au-tok-export")),
+      });
+      download(`${fileName}.png`, await (await fetch(url)).blob(), "image/png");
+      setImageState("idle");
+    } catch {
+      setImageState("error");
+    } finally {
+      restore();
+    }
+  };
+  // The print dialog is the PDF path: only this card prints, with the table open and the file name preset.
+  const exportPdf = () => {
+    const el = rootRef.current;
+    if (!el || printPending.current) return;
+    printPending.current = true;
+    const root = document.documentElement;
+    const details = el.querySelector("details");
+    const wasOpen = details?.open ?? false;
+    const title = document.title;
+    const mq = window.matchMedia("print");
+    const onMq = (e: MediaQueryListEvent) => {
+      if (!e.matches) cleanup();
+    };
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener("afterprint", cleanup);
+      window.removeEventListener("focus", cleanup);
+      mq.removeEventListener("change", onMq);
+      root.classList.remove("au-print-tokens");
+      el.classList.remove("au-print-target");
+      if (details) details.open = wasOpen;
+      document.title = title;
+      printPending.current = false;
+    };
+    root.classList.add("au-print-tokens");
+    el.classList.add("au-print-target");
+    if (details) details.open = true;
+    document.title = fileName;
+    window.addEventListener("afterprint", cleanup);
+    mq.addEventListener("change", onMq);
+    try {
+      window.print();
+    } catch {
+      cleanup();
+      return;
+    }
+    // some browsers return from print() at once: the first focus after the dialog closes is the fallback
+    if (!done) window.addEventListener("focus", cleanup, { once: true });
+  };
+
+  const found = periods.findIndex((p) => p.key === selectedKey);
+  const selIndex = found >= 0 ? found : periods.length - 1;
+  const sel = periods[selIndex];
+  const firstDay = data.days.reduce((m, d) => (d.date < m ? d.date : m), data.days[0].date);
+  const label = periodLabel(sel, kind, sel === periods[0]);
+  const multi = agents.length > 1;
+  const name = (a: string) => data.agents[a] ?? a;
+  const rows = agents.map((a) => ({ a, ...sel.byAgent[a] }));
+  const sumOf = (f: (t: (typeof rows)[number]) => number) => rows.reduce((s, r) => s + f(r), 0);
+  const input = sumOf((r) => r.input);
+  const output = sumOf((r) => r.output);
+  const cache = sumOf((r) => r.cache);
+  const cost = sumOf((r) => r.cost);
+  const filled = rows.filter((r) => r.filled > 0);
+  const inPct = input + output > 0 ? (input / (input + output)) * 100 : 0;
+  const tz = data.timeZone;
+  const sources = data.sample ? "샘플 데이터" : (data.sources ?? []).map((s) => (s === "local" ? "이 컴퓨터" : s === "tokscale" ? "tokscale 캐시" : s)).join(" + ");
+  const stamp = (timeZone?: string) =>
+    new Date(data.generatedAt).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone });
+  let collected: string;
+  try {
+    collected = stamp(data.timeZone);
+  } catch {
+    collected = stamp(undefined);
+  }
+
+  return (
+    <div className="au-card au-tok" ref={rootRef}>
+      <div className="au-card-head">
+        <div>
+          <h2>토큰 사용량</h2>
+          <p className="au-card-sub">입력 + 출력 · 캐시 읽기 제외 · {kind === "month" ? "달력 월" : "월요일 시작 주"}</p>
+        </div>
+        <div className="au-tok-tools">
+          <div className="au-tok-export" role="group" aria-label="내보내기">
+            <button type="button" aria-label="CSV로 내보내기" onClick={exportCsv}>
+              CSV
+            </button>
+            <button type="button" aria-label="PDF로 내보내기" onClick={exportPdf}>
+              PDF
+            </button>
+            <button
+              type="button"
+              aria-label="이미지로 내보내기"
+              disabled={imageState === "busy"}
+              title={imageState === "error" ? "이미지를 만들지 못했어요" : undefined}
+              onClick={exportImage}
+            >
+              이미지
+            </button>
+          </div>
+          <Segmented
+            label="단위"
+            value={kind}
+            options={[
+              { value: "month", label: "월별" },
+              { value: "week", label: "주별" },
+            ]}
+            onChange={(v) => setKind(v as PeriodKind)}
+          />
+        </div>
+      </div>
+
+      {multi && (
+        <ul className="au-legend au-tok-legend">
+          {agents.map((a) => (
+            <li key={a}>
+              <i className="au-dot" style={{ background: color(a) }} aria-hidden />
+              {name(a)}
+            </li>
+          ))}
+        </ul>
+      )}
+      <PeriodBars periods={periods} kind={kind} agents={agents} color={color} agentName={name} selected={sel.key} live={live} onSelect={setSelectedKey} />
+
+      <div className="au-tok-basis">
+        <div className="au-tok-basis-head">
+          <h3>산출 근거 · {label}</h3>
+          <p>
+            {fmtDate(sel.from, { long: true })} – {fmtDate(sel.to, { long: true })}
+          </p>
+        </div>
+        <div className="au-tok-cells">
+          <section className="au-tok-cell">
+            <h4>계산식</h4>
+            <p className="au-tok-big">{fmt(sel.total, "tokens")}</p>
+            <p className="au-tok-line">
+              입력 {fmt(input, "tokens")} + 출력 {fmt(output, "tokens")}
+            </p>
+            <div className="au-tok-ratio" aria-hidden>
+              <span className="au-tok-ratio-in" style={{ width: `${inPct}%` }} />
+              <span className="au-tok-ratio-out" />
+            </div>
+            <p className="au-tok-note">합계에서 뺀 캐시 읽기 {fmt(cache, "tokens")}</p>
+            {agents.includes("claude-code") && <p className="au-tok-note">Claude Code 입력에는 캐시 쓰기가 들어가요</p>}
+          </section>
+
+          {multi && (
+            <section className="au-tok-cell">
+              <h4>에이전트</h4>
+              <ul className="au-tok-list">
+                {rows.map((r) => (
+                  <li key={r.a}>
+                    <span className="au-tok-name">
+                      <i className="au-dot" style={{ background: color(r.a) }} aria-hidden />
+                      {name(r.a)}
+                    </span>
+                    <b>{fmt(r.input + r.output, "tokens")}</b>
+                    <span className="au-tok-pct">{sel.total > 0 ? `${Math.round(((r.input + r.output) / sel.total) * 100)}%` : "–"}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <section className="au-tok-cell">
+            <h4>비교</h4>
+            {sel.compare ? (
+              <>
+                <p className="au-tok-line">
+                  <ChangeText change={describeChange(sel.total, sel.compare.value)} />
+                  <span className="au-tok-gap">
+                    {sel.compare.label} {fmt(sel.compare.value, "tokens")}
+                  </span>
+                </p>
+                {sel.compare.sameSpan && (
+                  <p className="au-tok-note">
+                    {live ? `${sel.days}일째 진행 중` : `${fmtDate(sel.to, { long: true })}까지`} · 같은 기간끼리 비교해요
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="au-tok-note">
+                {sel.noCompare === "clipped"
+                  ? `기록이 ${fmtDate(sel.from, { long: true })}에 시작돼 비교하지 않아요`
+                  : sel.noCompare === "prevClipped"
+                    ? `${kind === "month" ? "지난달은" : "지난주는"} 기록이 ${fmtDate(firstDay, { long: true })}에 시작돼 비교하지 않아요`
+                    : "비교할 이전 기간이 없어요"}
+              </p>
+            )}
+          </section>
+
+          <section className="au-tok-cell">
+            <h4>날짜</h4>
+            <p className="au-tok-line">
+              사용한 날 {sel.activeDays} / {sel.days}일
+            </p>
+            <p className="au-tok-line">하루 평균 {fmt(sel.days > 0 ? sel.total / sel.days : 0, "tokens")}</p>
+            <p className="au-tok-sub">많이 쓴 날</p>
+            {sel.topDays.length > 0 ? (
+              <ul className="au-tok-list">
+                {sel.topDays.map((d) => (
+                  <li key={d.date}>
+                    <span className="au-tok-name">{fmtDate(d.date, { weekday: true })}</span>
+                    <b>{fmt(d.total, "tokens")}</b>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="au-tok-note">–</p>
+            )}
+          </section>
+
+          {cost > 0 && (
+            <section className="au-tok-cell">
+              <h4>비용</h4>
+              <p className="au-tok-big au-tok-mid">{fmt(cost, "cost")}</p>
+              <p className="au-tok-note">Claude Code 요청을 API 정가로 환산 · 구독 요금 아님</p>
+            </section>
+          )}
+
+          <section className="au-tok-cell">
+            <h4>출처</h4>
+            {sources && <p className="au-tok-line">{sources}</p>}
+            {filled.map((r) => (
+              <p key={r.a} className="au-tok-note">
+                {name(r.a)} 토큰 중 {fmt(r.filled, "tokens")} ({Math.round((r.filled / (r.input + r.output)) * 100)}%)는 로그가 아니라 tokscale 캐시에서 채웠어요
+              </p>
+            ))}
+            <p className="au-tok-note">{tz ? `${tz} 기준 날짜` : "시간대 기록 없음 · 브라우저 시간대로 표시"}</p>
+            <p className="au-tok-note">{collected} 수집</p>
+          </section>
+        </div>
+      </div>
+
+      <details className="au-table">
+        <summary>표로 보기</summary>
+        <div className="au-table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>기간</th>
+                {multi && agents.map((a) => <th key={a}>{name(a)}</th>)}
+                <th>합계</th>
+                <th>입력</th>
+                <th>출력</th>
+                <th>캐시 읽기</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...periods].reverse().map((p) => {
+                const ps = agents.map((a) => p.byAgent[a]);
+                return (
+                  <tr key={p.key}>
+                    <td>
+                      {periodLabel(p, kind, true)}
+                      {p.inProgress ? (live ? " (진행 중)" : " (일부)") : ""}
+                    </td>
+                    {multi && ps.map((t, i) => <td key={agents[i]}>{fmt(t.input + t.output, "tokens")}</td>)}
+                    <td>{fmt(p.total, "tokens")}</td>
+                    <td>{fmt(ps.reduce((s, t) => s + t.input, 0), "tokens")}</td>
+                    <td>{fmt(ps.reduce((s, t) => s + t.output, 0), "tokens")}</td>
+                    <td>{fmt(ps.reduce((s, t) => s + t.cache, 0), "tokens")}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 }
